@@ -1,0 +1,35 @@
+Senior Staff Data Scientist · G13
+Central Data Science (CDS) · Bengaluru · Flipkart
+
+About the Role
+Senior Staff Data Scientist is the domain ownership rung on the CDS IC path. The scope is a Pod, or a tightly related set of surfaces within a business unit. You own the DS technical agenda for that domain — methodology, evaluation, production rollout, impact measurement.
+
+A Senior DS is given a problem and trusted to solve it well; a Senior Staff DS is trusted to decide which problems the Pod should be solving in the first place.
+
+What You Will Do
+- Own a domain metric end-to-end (CM, GMV, or a relevance lever) across modelling, experimentation, and production rollout.
+- Drive methodology choices: baselines, evaluation design, validation discipline. Make cost/latency/sophistication tradeoffs and defend them.
+- Own the DS technical roadmap for your domain over the next 2-4 quarters.
+- Be the DS technical counterpart to PM and EM.
+- Primary technical mentor for G10-G12 DSs in your Pod.
+
+Mandatory
+- B.Tech / M.Tech in CS, Statistics, Mathematics, or a closely related quantitative field — or equivalent capability demonstrated through deployed systems, publications, or a verifiable technical portfolio. PhD valued, not required.
+- 11+ years in applied ML/DS, with at least 4-5 in a role with real technical ownership.
+- Track record of shipping ML/DS systems with measurable product or business impact at meaningful scale.
+- Strong command of statistical and ML fundamentals. Able to name the failure modes of your own systems.
+- Production-grade Python; sklearn, PyTorch or TensorFlow, experiment tracking, feature stores.
+- Demonstrated experience working directly with product and engineering in a Pod or squad model.
+
+Domain Depth (matched to the hiring Pod)
+Active areas: Search & Retrieval · Recommendations · Pricing & Promotions · Supply Chain & Planning · Ads & Monetisation · Retail AI · Fintech & CX · Trust & Safety · AI Platforms.
+
+Strongly valued, not mandatory
+- Built from scratch or re-architected a complex large-scale ML/DS system, including production excellence (monitoring, drift detection, rollback) on Spark/Hive.
+- GenAI application development — RAG, agent design, LLM evaluation discipline (golden sets, LLM-as-judge tradeoffs, drift definition).
+- Modular DS components others build on — feature pipelines, evaluation harnesses, reusable baselines.
+- Deep experience in high-growth e-commerce, marketplace, or consumer-internet.
+- Public technical presence — publications, talks, open-source.
+
+Leveling notes
+- If your experience is primarily notebook-to-deck analytics without production ML, this likely isn't the right fit at any IC level.

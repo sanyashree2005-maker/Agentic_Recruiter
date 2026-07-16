@@ -1,0 +1,12 @@
+Principal Firmware Engineer — Automotive Embedded Systems
+Pune · 14+ years
+
+We are hiring a Principal Firmware Engineer for our automotive electronics division.
+You will own the embedded firmware stack for ADAS ECUs.
+
+Required:
+- 14+ years in embedded / firmware development
+- Deep expertise in AUTOSAR, MCAL, RTOS
+- C, C++, embedded Linux
+- Experience with ASIL-D safety-critical systems
+- Hands-on with CAN, LIN, automotive protocols
