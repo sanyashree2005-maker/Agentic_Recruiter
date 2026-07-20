@@ -1,6 +1,6 @@
 """End-to-end test: real Flipkart JD, real Snowflake numbers, no mocking of logic."""
 import sys, json
-sys.path.insert(0, "/home/claude/recruit")
+sys.path.insert(0, ".")
 
 from core import query_planner as qp
 from core.contracts import refinement_action, RetrievalPlan

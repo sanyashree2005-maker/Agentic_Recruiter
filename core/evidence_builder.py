@@ -30,6 +30,7 @@ actually search, it is their single richest signal.
 from __future__ import annotations
 
 from .contracts import CandidateEvidence, EvidenceItem, Tier
+from core.logger import logger
 
 MIN_SUMMARY_LEN = 50
 MIN_DESC_LEN = 100
@@ -127,7 +128,7 @@ def build_all(rows: list[dict]) -> list[CandidateEvidence]:
         except Exception:
             failed += 1
     if failed:
-        print(f"  [warn] {failed} rows failed to parse")
+        logger.warning(f"{failed} candidate rows failed to parse")
     return out
 
 

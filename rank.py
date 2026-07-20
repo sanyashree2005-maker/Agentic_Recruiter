@@ -151,33 +151,10 @@ def main() -> int:
         else:
             print()
 
-    cards: list[Scorecard] = []
-    stripped = 0
-    by_id = {c.user_id: c for c in evidence}
+    def update_prog(done, total):
+        print(f"  scored {done}/{total}", end="\r")
 
-    for i in range(0, n, judge.BATCH_SIZE):
-        batch = evidence[i : i + judge.BATCH_SIZE]
-        try:
-            raw = llm.complete(judge.SYSTEM_PROMPT, judge.build_prompt(plan, batch))
-            data = llm.parse_json(raw)
-        except Exception as e:
-            print(f"\n  [warn] batch {i//judge.BATCH_SIZE} failed: {str(e)[:70]}")
-            continue
-
-        for d in data.get("scorecards", []):
-            try:
-                sc = Scorecard.model_validate(d)
-            except Exception:
-                continue
-            ev = by_id.get(sc.user_id)
-            if ev:
-                # Strip hallucinated qualifications. An ungrounded claim means a
-                # real person is advanced or rejected for a reason that isn't true.
-                sc, k = judge.enforce_groundedness(sc, ev)
-                stripped += k
-            cards.append(sc)
-
-        print(f"  scored {min(i+judge.BATCH_SIZE, n)}/{n}", end="\r")
+    cards, stripped = judge.evaluate_candidates(plan, evidence, progress_callback=update_prog)
 
     print(f"\n  scored {len(cards)} | {stripped} ungrounded claim(s) stripped")
     print(f"  {llm.cost_report()}")

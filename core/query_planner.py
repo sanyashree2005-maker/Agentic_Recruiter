@@ -59,43 +59,90 @@ class CompiledQuery:
 
 
 # ─────────────────────────────────────────────────────────────
-# Title regex — ANCHORED
+# Title regex — ANCHORED & NORMALIZED
 # ─────────────────────────────────────────────────────────────
+
+SYNONYM_MAP = {
+    "ml": ["machine learning"],
+    "machine learning": ["ml"],
+    "ds": ["data scientist", "data science"],
+    "data scientist": ["ds"],
+    "de": ["data engineer", "data engineering"],
+    "data engineer": ["de"],
+    "swe": ["software engineer", "software developer", "sde"],
+    "sde": ["software engineer", "swe"],
+    "pm": ["product manager", "product owner"],
+    "product manager": ["pm"],
+}
+
+
+def normalize_title_terms(terms: list[str]) -> list[str]:
+    """
+    Remove grade/seniority tokens (senior, staff, lead, principal, sr., jr., II, etc.)
+    to avoid double-filtering when a seniority band already handles levels.
+    """
+    to_remove = {
+        "senior", "staff", "lead", "principal", "sr", "jr", "junior", "associate",
+        "ii", "iii", "iv", "i", "v", "level", "grade", "g13", "g14", "g12", "group",
+        "central", "lead-track", "principal-track"
+    }
+    normalized = []
+    for t in terms:
+        # Split by spaces/hyphens/underscores/slashes
+        parts = re.split(r"[- /_]+", t.lower().strip())
+        filtered = []
+        for part in parts:
+            w = part.strip(".,;:()[]{}")
+            if w and w not in to_remove:
+                filtered.append(w)
+        if filtered:
+            normalized.append(" ".join(filtered))
+        else:
+            normalized.append(t)  # fallback
+    # Deduplicate while preserving order
+    return list(dict.fromkeys(normalized))
+
+
+def expand_synonyms(terms: list[str]) -> list[str]:
+    """Expand terms using common abbreviations and equivalents."""
+    expanded = list(terms)
+    for t in terms:
+        low = t.lower().strip()
+        if low in SYNONYM_MAP:
+            for syn in SYNONYM_MAP[low]:
+                if syn not in expanded:
+                    expanded.append(syn)
+    return expanded
+
 
 def build_title_regex(terms: list[str]) -> str:
     r"""
     Word-anchored, Snowflake-safe.
 
-    The documented production bug:  '%EMI%'  matched  "s-EMI-conductors"
-    -> 568 false hits. Substring matching in a title field is a defect, so we
-    still anchor with \b.
-
-    CRITICAL FIX (Snowflake regex engine, RE2-based):
-      Python's re.escape() escapes SPACES as '\ '. Snowflake's REGEXP_LIKE does
-      NOT accept '\ ' — the pattern compiles to something that matches NOTHING,
-      with no error. That silently returned 0 candidates for every multi-word
-      title like "machine learning engineer".
-
-      Fix: escape only true regex metacharacters, and leave spaces literal.
-      A space in a title is just a space.
-
-    Terms are validated as literals upstream (HardGate.no_regex_injection), so
-    they contain no metacharacters anyway — this escaping is belt-and-braces.
+    Fix: escape only true regex metacharacters, and map spaces to [- /_]+.
     """
     if not terms:
         raise ValueError("title_terms cannot be empty — that is a no-op gate")
 
+    # Step 1: Strip seniority tokens
+    normalized = normalize_title_terms(terms)
+
+    # Step 2: Expand synonyms
+    expanded = expand_synonyms(normalized)
+
     def esc(t: str) -> str:
-        # escape only chars that are regex-special in RE2; keep spaces literal
+        # escape only chars that are regex-special in RE2; spaces become [- /_]+
         out = []
         for ch in t.lower().strip():
             if ch in r".^$*+?()[]{}|\\":
                 out.append("\\" + ch)
+            elif ch == " ":
+                out.append(r"[- /_]+")
             else:
-                out.append(ch)          # spaces, letters, digits, hyphens pass through
+                out.append(ch)
         return "".join(out)
 
-    alts = "|".join(esc(t) for t in terms)
+    alts = "|".join(esc(t) for t in expanded)
     # \b works in Snowflake RE2. Multi-word alternatives now match correctly:
     #   .*\b(data scientist|machine learning engineer)\b.*
     return r".*\b(" + alts + r")\b.*"
@@ -110,19 +157,37 @@ SELECT DISTINCT p.USER_ID
 FROM {POSITIONS} p
 WHERE p.COUNTRY = %(country)s
   AND p.ENDDATE IS NULL
-  AND COALESCE(p.IS_BAD_USER, 'false') != 'true'
+  AND (p.IS_BAD_USER IS NULL OR p.IS_BAD_USER != 'true')
   {{city_clause}}
   AND p.SENIORITY BETWEEN %(sen_min)s AND %(sen_max)s
-  AND REGEXP_LIKE(LOWER(p.JOBTITLE_RAW), %(title_regex)s)
+  AND REGEXP_LIKE(p.JOBTITLE_RAW, %(title_regex)s, 'i')
 """
-# NOTE on COALESCE(IS_BAD_USER,'false'):
+# NOTE on (p.IS_BAD_USER IS NULL OR p.IS_BAD_USER != 'true'):
 #   A later internal doc proposed dropping this "for pruning performance".
 #   That is WRONG and would introduce a silent recall leak: if IS_BAD_USER
 #   IS NULL, then `IS_BAD_USER != 'true'` evaluates to NULL, and the row is
-#   DROPPED. COALESCE keeps it. We take the scan cost. Correctness first.
+#   DROPPED. The OR condition keeps it while avoiding COALESCE which disables
+#   partition pruning. Correctness and performance together.
 
 
-def compile_gate(plan: RetrievalPlan) -> CompiledQuery:
+def build_skills_regex(skills: list[str]) -> str | None:
+    if not skills:
+        return None
+    esc_skills = []
+    for s in skills:
+        parts = []
+        for ch in s.lower().strip():
+            if ch in r".^$*+?()[]{}|\\":
+                parts.append("\\" + ch)
+            elif ch == " ":
+                parts.append(r"[- /_]+")
+            else:
+                parts.append(ch)
+        esc_skills.append("".join(parts))
+    return r".*\b(" + "|".join(esc_skills) + r")\b.*"
+
+
+def compile_gate(plan: RetrievalPlan, strict_skills: bool = False) -> CompiledQuery:
     g: HardGate = plan.hard_gate
     binds = {
         "country":     g.country,
@@ -135,8 +200,26 @@ def compile_gate(plan: RetrievalPlan) -> CompiledQuery:
         city_clause = "AND p.CITY = %(city)s"
         binds["city"] = g.city   # 'Bengaluru' — exact casing CONFIRMED against data
 
-    sql = GATE_TEMPLATE.format(city_clause=city_clause)
-    fp = f"{g.country}|{g.city}|{g.seniority_min}-{g.seniority_max}|{'+'.join(sorted(g.title_terms))}"
+    skills_regex = build_skills_regex(plan.rank_signals.skills_required) if strict_skills else None
+    
+    if skills_regex:
+        binds["skills_regex"] = skills_regex
+        sql = f"""
+SELECT DISTINCT p.USER_ID
+FROM {POSITIONS} p
+LEFT JOIN {USERS} u ON u.USER_ID = p.USER_ID
+WHERE p.COUNTRY = %(country)s
+  AND p.ENDDATE IS NULL
+  AND (p.IS_BAD_USER IS NULL OR p.IS_BAD_USER != 'true')
+  {city_clause}
+  AND p.SENIORITY BETWEEN %(sen_min)s AND %(sen_max)s
+  AND REGEXP_LIKE(p.JOBTITLE_RAW, %(title_regex)s, 'i')
+  AND (REGEXP_LIKE(COALESCE(p.DESCRIPTION, ''), %(skills_regex)s, 'i') OR REGEXP_LIKE(COALESCE(u.SUMMARY, ''), %(skills_regex)s, 'i'))
+"""
+    else:
+        sql = GATE_TEMPLATE.format(city_clause=city_clause)
+
+    fp = f"{g.country}|{g.city}|{g.seniority_min}-{g.seniority_max}|{'+'.join(sorted(g.title_terms))}|strict_skills={strict_skills}"
     return CompiledQuery(sql, binds, TEMPLATE_VERSION, fp)
 
 
@@ -146,41 +229,29 @@ def compile_gate(plan: RetrievalPlan) -> CompiledQuery:
 
 FUNNEL_TEMPLATE = f"""
 SELECT
-  COUNT(DISTINCT USER_ID) AS step_a_country_active,
+  APPROX_COUNT_DISTINCT(USER_ID) AS step_a_country_active,
 
-  COUNT(DISTINCT CASE WHEN {{city_pred}} THEN USER_ID END)
+  APPROX_COUNT_DISTINCT(CASE WHEN {{city_pred}} THEN USER_ID END)
     AS step_b_city,
 
-  COUNT(DISTINCT CASE WHEN {{city_pred}}
+  APPROX_COUNT_DISTINCT(CASE WHEN {{city_pred}}
                        AND SENIORITY BETWEEN %(sen_min)s AND %(sen_max)s
                   THEN USER_ID END)
     AS step_c_seniority,
 
-  COUNT(DISTINCT CASE WHEN {{city_pred}}
+  APPROX_COUNT_DISTINCT(CASE WHEN {{city_pred}}
                        AND SENIORITY BETWEEN %(sen_min)s AND %(sen_max)s
-                       AND REGEXP_LIKE(LOWER(JOBTITLE_RAW), %(title_regex)s)
+                       AND REGEXP_LIKE(JOBTITLE_RAW, %(title_regex)s, 'i')
                   THEN USER_ID END)
     AS step_d_title
 FROM {POSITIONS}
 WHERE COUNTRY = %(country)s
   AND ENDDATE IS NULL
-  AND COALESCE(IS_BAD_USER, 'false') != 'true'
+  AND (IS_BAD_USER IS NULL OR IS_BAD_USER != 'true')
 """
 
 
-def compile_funnel(plan: RetrievalPlan) -> CompiledQuery:
-    """
-    One query. Tells the recruiter exactly how many people each filter destroyed.
-
-    Real output, Flipkart Senior Staff DS / Bengaluru:
-        a  country+active   54,302,248
-        b  + city            5,511,482   -48,790,766
-        c  + seniority         666,883    -4,844,599
-        d  + title              2,889      -663,994   <-- 231x in ONE regex
-
-    663,994 people deleted by one line. Some of them could do the job.
-    Every other tool on the market hides this. That is the pitch.
-    """
+def compile_funnel(plan: RetrievalPlan, strict_skills: bool = False) -> CompiledQuery:
     g = plan.hard_gate
     binds = {
         "country":     g.country,
@@ -194,7 +265,43 @@ def compile_funnel(plan: RetrievalPlan) -> CompiledQuery:
     else:
         city_pred = "TRUE"
 
-    sql = FUNNEL_TEMPLATE.format(city_pred=city_pred)
+    skills_regex = build_skills_regex(plan.rank_signals.skills_required) if strict_skills else None
+
+    if skills_regex:
+        binds["skills_regex"] = skills_regex
+        sql = f"""
+SELECT
+  APPROX_COUNT_DISTINCT(p.USER_ID) AS step_a_country_active,
+
+  APPROX_COUNT_DISTINCT(CASE WHEN {city_pred} THEN p.USER_ID END)
+    AS step_b_city,
+
+  APPROX_COUNT_DISTINCT(CASE WHEN {city_pred}
+                       AND p.SENIORITY BETWEEN %(sen_min)s AND %(sen_max)s
+                  THEN p.USER_ID END)
+    AS step_c_seniority,
+
+  APPROX_COUNT_DISTINCT(CASE WHEN {city_pred}
+                       AND p.SENIORITY BETWEEN %(sen_min)s AND %(sen_max)s
+                       AND REGEXP_LIKE(p.JOBTITLE_RAW, %(title_regex)s, 'i')
+                  THEN p.USER_ID END)
+    AS step_d_title,
+
+  APPROX_COUNT_DISTINCT(CASE WHEN {city_pred}
+                       AND p.SENIORITY BETWEEN %(sen_min)s AND %(sen_max)s
+                       AND REGEXP_LIKE(p.JOBTITLE_RAW, %(title_regex)s, 'i')
+                       AND (REGEXP_LIKE(COALESCE(p.DESCRIPTION, ''), %(skills_regex)s, 'i') OR REGEXP_LIKE(COALESCE(u.SUMMARY, ''), %(skills_regex)s, 'i'))
+                  THEN p.USER_ID END)
+    AS step_e_skills
+FROM {POSITIONS} p
+LEFT JOIN {USERS} u ON u.USER_ID = p.USER_ID
+WHERE p.COUNTRY = %(country)s
+  AND p.ENDDATE IS NULL
+  AND (p.IS_BAD_USER IS NULL OR p.IS_BAD_USER != 'true')
+"""
+    else:
+        sql = FUNNEL_TEMPLATE.format(city_pred=city_pred)
+
     return CompiledQuery(sql, binds, TEMPLATE_VERSION, "funnel")
 
 
@@ -214,6 +321,74 @@ def parse_funnel(row: dict, plan: RetrievalPlan) -> list[FilterExclusion]:
         FilterExclusion(filter_name=f"title matches {g.title_terms}",
                         excluded=c - d, remaining=d),
     ]
+
+
+# ─────────────────────────────────────────────────────────────
+# TEMPLATE 2B — Title terms match count breakdown
+# ─────────────────────────────────────────────────────────────
+
+def compile_term_breakdown(plan: RetrievalPlan) -> CompiledQuery:
+    """
+    Compiles a single, highly efficient query to count matches per individual title term
+    among candidates who have already passed the geography + seniority gates.
+    """
+    g = plan.hard_gate
+    normalized = normalize_title_terms(g.title_terms)
+    expanded = expand_synonyms(normalized)
+
+    select_lines = []
+    binds = {
+        "country": g.country,
+        "sen_min": g.seniority_min,
+        "sen_max": g.seniority_max,
+    }
+    if g.city:
+        binds["city"] = g.city
+        city_clause = "AND CITY = %(city)s"
+    else:
+        city_clause = ""
+
+    for i, term in enumerate(expanded):
+        # Escaping only true metacharacters, spaces mapping to [- /_]+
+        esc_parts = []
+        for ch in term.lower().strip():
+            if ch in r".^$*+?()[]{}|\\":
+                esc_parts.append("\\" + ch)
+            elif ch == " ":
+                esc_parts.append(r"[- /_]+")
+            else:
+                esc_parts.append(ch)
+        term_regex = r".*\b(" + "".join(esc_parts) + r")\b.*"
+        bind_key = f"term_regex_{i}"
+        binds[bind_key] = term_regex
+        select_lines.append(
+            f"  APPROX_COUNT_DISTINCT(CASE WHEN REGEXP_LIKE(JOBTITLE_RAW, %({bind_key})s, 'i') THEN USER_ID END) AS term_{i}"
+        )
+
+    select_clause = ",\n".join(select_lines)
+    sql = f"""
+SELECT
+{select_clause}
+FROM {POSITIONS}
+WHERE COUNTRY = %(country)s
+  AND ENDDATE IS NULL
+  AND (IS_BAD_USER IS NULL OR IS_BAD_USER != 'true')
+  {city_clause}
+  AND SENIORITY BETWEEN %(sen_min)s AND %(sen_max)s
+"""
+    return CompiledQuery(sql, binds, TEMPLATE_VERSION, "term_breakdown")
+
+
+def parse_term_breakdown(row: dict, plan: RetrievalPlan) -> dict[str, int]:
+    g = plan.hard_gate
+    normalized = normalize_title_terms(g.title_terms)
+    expanded = expand_synonyms(normalized)
+    breakdown = {}
+    for i, term in enumerate(expanded):
+        col_name = f"TERM_{i}"
+        val = row.get(col_name, 0)
+        breakdown[term] = int(float(str(val).replace(",", ""))) if val is not None else 0
+    return breakdown
 
 
 # ─────────────────────────────────────────────────────────────
@@ -261,13 +436,15 @@ pos AS (
     GROUP BY p.USER_ID
 ),
 usr AS (
-    SELECT u.USER_ID, u.TITLE AS headline,
+    SELECT u.USER_ID, 
+           MAX(u.TITLE) AS headline,
            -- CRITICAL: 89% of SUMMARY rows are non-NULL but the MEDIAN is 0 chars.
            -- They are stored EMPTY STRINGS, not NULLs. `IS NOT NULL` lets ~64%
            -- junk through. Must test LENGTH(TRIM(...)).
-           CASE WHEN LENGTH(TRIM(u.SUMMARY)) > 50 THEN u.SUMMARY END AS summary
+           MAX(CASE WHEN LENGTH(TRIM(u.SUMMARY)) > 50 THEN u.SUMMARY END) AS summary
     FROM {USERS} u
     JOIN gate g ON g.USER_ID = u.USER_ID
+    GROUP BY u.USER_ID
 ),
 crt AS (
     SELECT c.USER_ID,
@@ -303,8 +480,8 @@ LEFT JOIN prj pj ON pj.USER_ID = p.USER_ID
 # becomes 15 rows, and every COUNT downstream is silently wrong.
 
 
-def compile_evidence(plan: RetrievalPlan) -> CompiledQuery:
-    gate = compile_gate(plan)
+def compile_evidence(plan: RetrievalPlan, strict_skills: bool = False) -> CompiledQuery:
+    gate = compile_gate(plan, strict_skills=strict_skills)
     sql = EVIDENCE_TEMPLATE.format(gate_sql=gate.sql.strip())
     return CompiledQuery(sql, gate.binds, TEMPLATE_VERSION, gate.plan_fingerprint)
 
@@ -371,9 +548,9 @@ def explain_plan(plan: RetrievalPlan) -> str:
         f"  COUNTRY = {g.country!r}          — non-negotiable geography",
         f"  CITY = {g.city!r}                — location (relaxable; keys on current employer)",
         "  ENDDATE IS NULL              — currently employed only",
-        "  COALESCE(IS_BAD_USER,'false') != 'true'  — data-quality flag, COALESCE keeps NULLs",
+        "  (IS_BAD_USER IS NULL OR IS_BAD_USER != 'true') — data-quality flag (prune-friendly)",
         f"  SENIORITY {g.seniority_min}-{g.seniority_max}              — level band, generous by design",
-        f"  REGEXP_LIKE(title, ...)     — {len(g.title_terms)} word-anchored terms, OR'd",
+        f"  REGEXP_LIKE(title, ..., 'i')  — {len(g.title_terms)} word-anchored terms, case-insensitive",
         "",
         "WHY EVERYTHING ELSE IS A SCORE, NOT A FILTER:",
         "  Skills, tools, education, certs, domain, years — all extracted from the",

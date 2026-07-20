@@ -162,34 +162,10 @@ def main() -> int:
     print(f"  {len(st.evidence)} candidates | batch={judge.BATCH_SIZE} "
           f"| rubric={judge.RUBRIC_VERSION} | mock={llm.MOCK}")
 
-    cards: list[Scorecard] = []
-    stripped_total = 0
-    ev_by_id = {c.user_id: c for c in st.evidence}
+    def update_prog(done, total):
+        print(f"  scored {done}/{total}", end="\r")
 
-    for i in range(0, len(st.evidence), judge.BATCH_SIZE):
-        batch = st.evidence[i:i + judge.BATCH_SIZE]
-        raw = llm.complete(judge.SYSTEM_PROMPT, judge.build_prompt(plan, batch))
-        try:
-            data = llm.parse_json(raw)
-        except Exception as e:
-            print(f"  [warn] batch {i//judge.BATCH_SIZE} unparseable: {e}")
-            continue
-
-        for d in data.get("scorecards", []):
-            try:
-                sc = Scorecard.model_validate(d)
-            except Exception:
-                continue
-            ev = ev_by_id.get(sc.user_id)
-            if ev:
-                # strip hallucinated qualifications — an ungrounded claim means
-                # a real person is advanced or rejected for a reason that isn't true
-                sc, n = judge.enforce_groundedness(sc, ev)
-                stripped_total += n
-            cards.append(sc)
-
-        done = min(i + judge.BATCH_SIZE, len(st.evidence))
-        print(f"  scored {done}/{len(st.evidence)}", end="\r")
+    cards, stripped_total = judge.evaluate_candidates(plan, st.evidence, progress_callback=update_prog)
 
     st.scorecards = cards
     print(f"\n  scored {len(cards)} | {stripped_total} ungrounded claim(s) stripped")

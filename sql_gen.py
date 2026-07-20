@@ -43,7 +43,10 @@ def _lit(v) -> str:
         return "TRUE" if v else "FALSE"
     if isinstance(v, (int, float)):
         return str(v)
-    return "'" + str(v).replace("'", "''") + "'"
+    s = str(v).replace("'", "''")
+    # Double-escape backslashes to survive Snowflake's string literal parsing
+    s = s.replace("\\", "\\\\")
+    return "'" + s + "'"
 
 
 def inline(sql: str, binds: dict) -> str:
@@ -156,6 +159,25 @@ def render_funnel(plan: RetrievalPlan) -> str:
 --
 -- Export the single result row to CSV, then:
 --     python sql_gen.py --jd <jd> --diagnose funnel.csv
+--
+{inline(q.sql, q.binds).strip()};
+""".rstrip()
+
+
+# ─────────────────────────────────────────────────────────────
+# Query 1.5 — Title term breakdown
+# ─────────────────────────────────────────────────────────────
+
+def render_term_breakdown(plan: RetrievalPlan) -> str:
+    q = qp.compile_term_breakdown(plan)
+    return f"""
+-- ───────────────────────────────────────────────────────────────────────────
+-- QUERY 1.5 — TITLE TERM BREAKDOWN  ("which title terms match how many candidates?")
+-- ───────────────────────────────────────────────────────────────────────────
+--
+-- Run this to see how many candidates match each individual title term.
+-- Useful to verify if some title terms are matching zero candidates (useless)
+-- or if some are matching too many false positives.
 --
 {inline(q.sql, q.binds).strip()};
 """.rstrip()
@@ -357,6 +379,8 @@ def main() -> int:
         HEADER.format(title=plan.role_title),
         gate_comment(plan),
         render_funnel(plan),
+        "",
+        render_term_breakdown(plan),
         "",
         render_evidence(plan, args.limit),
         "",

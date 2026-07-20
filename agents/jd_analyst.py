@@ -196,13 +196,22 @@ def analyze_jd(jd_text: str, *, retries: int = 2) -> RetrievalPlan:
     rather than fragile.
     """
     from agents import llm_client as llm
+    from core import cache_manager
+
+    # Check cache first
+    cached = cache_manager.get_plan(jd_text)
+    if cached:
+        return cached
 
     prompt = build_prompt(jd_text)
     last_err = None
     for attempt in range(retries + 1):
         raw = llm.complete(SYSTEM_PROMPT, prompt)
         try:
-            return parse_plan(raw)
+            plan = parse_plan(raw)
+            # Cache the successful plan
+            cache_manager.save_plan(jd_text, plan)
+            return plan
         except Exception as e:
             last_err = e
             # feed the error back so the model fixes ITS mistake, not ours

@@ -68,6 +68,10 @@ def extract(filename: str, data: bytes) -> tuple[str, str | None]:
     Never raises on a bad file — a recruiter uploading a scanned PDF should get
     a helpful message, not a stack trace.
     """
+    # 10MB limit check
+    if data and len(data) > 10 * 1024 * 1024:
+        return "", "File is too large (maximum 10MB). Upload a smaller file or paste the text directly."
+
     name = filename.lower()
     try:
         if name.endswith(".pdf"):

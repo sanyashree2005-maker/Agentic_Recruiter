@@ -12,7 +12,7 @@ import sys
 
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(override=True)
 
 
 def main() -> int:
@@ -51,7 +51,7 @@ def main() -> int:
     try:
         from agents import llm_client as llm
         result = llm.preflight()
-        print(f"  🟢 SUCCESS — {result}")
+        print(f"  [SUCCESS] — {result}")
         print()
         print("  Your key works. You can now run:")
         print("     streamlit run app.py        (upload a JD, Analyze)")
@@ -61,7 +61,7 @@ def main() -> int:
 
     except Exception as e:
         msg = str(e).lower()
-        print(f"  🔴 FAILED: {e}")
+        print(f"  [FAILED]: {e}")
         print()
         if "api_key" in msg or "api key" in msg or "invalid" in msg or "401" in msg:
             print("  → The key looks wrong. Copy it again from")

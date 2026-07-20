@@ -19,8 +19,9 @@ import time
 from dotenv import load_dotenv
 
 from .query_planner import CompiledQuery, validate
+from core.logger import logger
 
-load_dotenv()
+load_dotenv(override=True)
 
 _CONN = None
 
@@ -68,7 +69,7 @@ def run(q: CompiledQuery, *, limit: int | None = None, verbose: bool = True) -> 
     if limit is not None:
         sql = f"SELECT * FROM (\n{sql}\n) LIMIT {int(limit)}"
         if verbose:
-            print(f"  [dev guard] LIMIT {limit} — cost control only, not a filter")
+            logger.info(f"[dev guard] LIMIT {limit} — cost control only, not a filter")
 
     conn = connect()
     cur = conn.cursor(snowflake.connector.DictCursor)
@@ -81,8 +82,7 @@ def run(q: CompiledQuery, *, limit: int | None = None, verbose: bool = True) -> 
         cur.close()
 
     if verbose:
-        print(f"  [snowflake] {len(rows):,} rows in {time.time() - t0:.1f}s "
-              f"(template {q.template_version})")
+        logger.info(f"[snowflake] {len(rows):,} rows in {time.time() - t0:.1f}s (template {q.template_version})")
     return rows
 
 

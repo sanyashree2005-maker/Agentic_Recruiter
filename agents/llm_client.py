@@ -31,7 +31,7 @@ import time
 
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(override=True)
 
 MOCK = os.getenv("MOCK_LLM", "0").strip() in ("1", "true", "True")
 PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
@@ -76,6 +76,23 @@ def configure(provider: str | None = None, model: str | None = None,
     if api_key:
         os.environ[_KEY_ENV.get(PROVIDER, "GEMINI_API_KEY")] = api_key.strip()
     _client = None  # force rebuild on next call
+
+
+def get_api_key() -> str:
+    """Get the current provider's API key from the environment."""
+    env = _KEY_ENV.get(PROVIDER)
+    if not env:
+        return ""
+    return os.getenv(env, "").strip()
+
+
+def set_api_key(key: str) -> None:
+    """Set the current provider's API key in the environment and reset client."""
+    global _client
+    env = _KEY_ENV.get(PROVIDER)
+    if env:
+        os.environ[env] = key.strip()
+        _client = None  # force rebuild client
 
 
 def _key() -> str:

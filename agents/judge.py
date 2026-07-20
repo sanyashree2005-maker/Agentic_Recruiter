@@ -28,7 +28,7 @@ from core.contracts import (
 )
 
 RUBRIC_VERSION = "rubric_v1"
-BATCH_SIZE = 8
+BATCH_SIZE = 10
 
 
 # ─────────────────────────────────────────────────────────────
@@ -325,3 +325,108 @@ def spearman(x: list[float], y: list[float]) -> float:
     rx, ry = ranks(x), ranks(y)
     d2 = sum((rx[i] - ry[i]) ** 2 for i in range(n))
     return 1 - (6 * d2) / (n * (n * n - 1))
+
+
+# ─────────────────────────────────────────────────────────────
+# Robust Pipeline Evaluation with Retry & Fallback
+# ─────────────────────────────────────────────────────────────
+
+def score_individually(plan: RetrievalPlan, candidate: CandidateEvidence) -> Scorecard | None:
+    """Fallback to evaluate a single candidate if batch processing failed."""
+    from agents import llm_client as llm
+    try:
+        raw = llm.complete(SYSTEM_PROMPT, build_prompt(plan, [candidate]), retries=2)
+        data = llm.parse_json(raw)
+        cards_data = data.get("scorecards", [])
+        if cards_data:
+            return Scorecard.model_validate(cards_data[0])
+    except Exception:
+        pass
+    return None
+
+
+def make_fallback_scorecard(candidate: CandidateEvidence) -> Scorecard:
+    """Generate a zero-cost heuristic scorecard for a candidate if LLM calls fail completely."""
+    # Simple heuristic composite score based on years of experience and seniority
+    seniority_ratio = min(1.0, candidate.seniority / 7.0)
+    exp_ratio = min(1.0, (candidate.years_experience or 5.0) / 15.0)
+    score = 0.4 + 0.3 * seniority_ratio + 0.3 * exp_ratio
+    
+    # Tier assignment
+    tier = "B" if score >= 0.75 else "C" if score >= 0.5 else "D"
+    
+    return Scorecard(
+        user_id=candidate.user_id,
+        tier=tier,
+        composite=round(score, 3),
+        confidence=0.3,  # Low confidence due to fallback
+        confidence_drivers=["fallback score generated due to LLM error"],
+        subscores=[],
+        summary=f"[FALLBACK] Scored on T1 verified record alone: {candidate.current_title} @ {candidate.current_company}.",
+        missing=[]
+    )
+
+
+def evaluate_candidates(plan: RetrievalPlan, evidence: list[CandidateEvidence], 
+                        progress_callback=None) -> tuple[list[Scorecard], int]:
+    """
+    Evaluates a list of candidates in batches.
+    Handles rate-limits and JSON parsing errors gracefully using individual fallback loops.
+    """
+    from agents import llm_client as llm
+    
+    cards: list[Scorecard] = []
+    stripped = 0
+    by_id = {c.user_id: c for c in evidence}
+    n = len(evidence)
+    
+    for i in range(0, n, BATCH_SIZE):
+        batch = evidence[i : i + BATCH_SIZE]
+        batch_success = False
+        
+        try:
+            raw = llm.complete(SYSTEM_PROMPT, build_prompt(plan, batch))
+            data = llm.parse_json(raw)
+            scorecards_data = data.get("scorecards", [])
+            
+            # Map scorecards to candidate IDs in the batch
+            batch_cards = []
+            for d in scorecards_data:
+                try:
+                    sc = Scorecard.model_validate(d)
+                    batch_cards.append(sc)
+                except Exception:
+                    continue
+            
+            # If we successfully parsed at least some scorecards, count it as a batch success
+            if batch_cards:
+                for sc in batch_cards:
+                    ev = by_id.get(sc.user_id)
+                    if ev:
+                        sc, k = enforce_groundedness(sc, ev)
+                        stripped += k
+                    cards.append(sc)
+                batch_success = True
+        except Exception:
+            # Batch failed — log warning and trigger individual fallbacks
+            pass
+        
+        # If the batch query failed or returned no valid scorecards, process candidates individually
+        if not batch_success:
+            for candidate in batch:
+                sc = score_individually(plan, candidate)
+                if sc:
+                    ev = by_id.get(sc.user_id)
+                    if ev:
+                        sc, k = enforce_groundedness(sc, ev)
+                        stripped += k
+                    cards.append(sc)
+                else:
+                    # Individual LLM call also failed — generate heuristic fallback card to prevent candidate loss
+                    sc = make_fallback_scorecard(candidate)
+                    cards.append(sc)
+        
+        if progress_callback:
+            progress_callback(min(i + BATCH_SIZE, n), n)
+            
+    return cards, stripped
