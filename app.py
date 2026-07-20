@@ -120,7 +120,7 @@ with st.sidebar:
 
     prov = st.selectbox("LLM Provider", ["groq", "gemini", "openai", "anthropic"],
                         index=["groq", "gemini", "openai", "anthropic"].index(llm.PROVIDER))
-    llm.PROVIDER = prov
+    llm.configure(provider=prov)
 
     key_env_var = {"groq": "GROQ_API_KEY", "gemini": "GEMINI_API_KEY",
                    "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}[prov]
